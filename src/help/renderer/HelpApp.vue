@@ -125,7 +125,11 @@ function close() {
 }
 
 .help__info-col {
-	flex: 0 0 fit-content;
+	/* Xenia: allow shrinking and cap the width. With flex-shrink 0 the long branded
+	   description made this column as wide as the window and the Diagnosis report
+	   column got 0 px (XEN-416). Short descriptions still fit-content as upstream. */
+	flex: 0 1 fit-content;
+	max-width: 40%;
 	display: flex;
 	flex-direction: column;
 	gap: calc(4 * var(--default-grid-baseline));
