@@ -6,7 +6,7 @@ name: Xenia Windows smoke test
 # Installs the Windows MSI on real x64 Windows, starts it the way a user does (Start
 # menu shortcut), and checks the app is still running with a window 30 seconds later.
 # Then it does the same as an upgrade over the release before the candidate. XEN-390,
-# XEN-400.
+# XEN-400. Last, it uninstalls and checks the install folder is gone (XEN-417).
 #
 # Why: XEN-386 (the MSI installed but the app never started) passed every build check,
 # because nothing ever opened the installed app. Hosted runners have no real desktop
@@ -222,6 +222,22 @@ jobs:
             $dirs = @($r.app_dirs)
             $result.steps += @{ step = 'single-app-folder'; ok = ($dirs.Count -eq 1); app_dirs = $dirs;
                                 why = $(if ($dirs.Count -eq 1) { '' } else { "Expected one app-* folder, found $($dirs.Count): $($dirs -join ', ')" }) }
+            # XEN-417: WixRemoveFoldersEx used to fail on every install with a missing INSTALLPATH.
+            $bad = @(Select-String -Path "$out\candidate-msi.log" -Pattern 'Missing folder property' -SimpleMatch -ErrorAction SilentlyContinue)
+            $result.steps += @{ step = 'install-log-clean'; ok = ($bad.Count -eq 0);
+                                why = $(if ($bad.Count -eq 0) { '' } else { "candidate-msi.log line $($bad[0].LineNumber): Missing folder property" }) }
+            # XEN-417: uninstall must purge the whole install folder, including files the MSI did
+            # not install. A stray file stands in for those. The app is left running, as above.
+            $root = 'C:\Program Files\Xenia Talk'
+            Set-Content -Path "$root\xen417-stray.txt" -Value 'not installed by the MSI' -ErrorAction SilentlyContinue
+            $stray = Test-Path "$root\xen417-stray.txt"
+            $p = Start-Process msiexec.exe -ArgumentList @('/x', "`"$in\candidate.msi`"", '/qn', '/norestart', '/l*v', "`"$out\uninstall-msi.log`"") -Wait -PassThru
+            $rc = $p.ExitCode
+            $left = @(Get-ChildItem $root -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 5 | ForEach-Object { $_.FullName.Substring($root.Length) })
+            $gone = -not (Test-Path $root)
+            $ok = ($rc -eq 0 -and $stray -and $gone)
+            $result.steps += @{ step = 'uninstall-purge'; ok = $ok; exit_code = $rc; stray_written = $stray; left_behind = $left;
+                                why = $(if ($ok) { '' } elseif ($rc -ne 0) { "msiexec /x exit code $rc" } elseif (-not $stray) { 'Could not write the stray test file' } elseif ($left.Count) { "Install folder still has: $($left -join ', ')" } else { 'Install folder still exists (empty)' }) }
           } catch {
             $result.steps += @{ step = 'script'; ok = $false; why = $_.ToString() }
           }
