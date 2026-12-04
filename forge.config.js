@@ -353,6 +353,32 @@ module.exports = {
 						.append($('<Custom/>').attr({ Action: 'XeniaCloseRunningAppCmd', Before: 'XeniaCloseRunningApp' }))
 						.append($('<Custom/>').attr({ Action: 'XeniaCloseRunningApp', Before: 'InstallValidate' }))
 
+					// XEN-417: the template's PurgeOnUninstall component (util:RemoveFolderEx) reads
+					// INSTALLPATH from a RegistrySearch on Uninstall\{ProductCode}.msq. Every build has
+					// a new ProductCode, so on a first install or an upgrade that key does not exist
+					// yet, INSTALLPATH stays empty and WixRemoveFoldersEx logs
+					// "Error 0x80070057: Missing folder property: INSTALLPATH" and returns 1603
+					// (ignored). On uninstall the key exists and the purge works.
+					// Only when the product is not installed yet, fill INSTALLPATH with the
+					// default install folder so the action has a path. The component is being
+					// installed, not removed, so nothing is deleted. Uninstall is unchanged: it
+					// still uses the path the installed product wrote to the registry.
+					const $rootDir = $('Directory[Id="APPLICATIONROOTDIRECTORY"]')
+					const $dirChain = $rootDir.parents('Directory').toArray().reverse().concat($rootDir.toArray())
+					const programFilesIndex = $dirChain.findIndex((dir) => /^ProgramFiles(64)?Folder$/.test($(dir).attr('Id')))
+					if (programFilesIndex === -1) {
+						throw new Error('XEN-417: APPLICATIONROOTDIRECTORY is not under the Program Files folder in the WXS')
+					}
+					const defaultInstallPath = `[${$($dirChain[programFilesIndex]).attr('Id')}]`
+						+ $dirChain.slice(programFilesIndex + 1).map((dir) => $(dir).attr('Name') + '\\').join('')
+					$('<SetProperty/>').attr({
+						Id: 'INSTALLPATH',
+						Action: 'XeniaSetDefaultInstallPath',
+						Value: defaultInstallPath,
+						Sequence: 'execute',
+						After: 'AppSearch',
+					}).text('NOT INSTALLPATH AND NOT Installed').appendTo($product)
+
 					// The file must be re-saved
 					const wxsContent = $.xml()
 					fs.writeFileSync(wxs.wxsFile, wxsContent, 'utf8')
