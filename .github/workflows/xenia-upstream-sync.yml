@@ -20,9 +20,13 @@ name: Xenia Upstream Sync
 # anything automatically - it only surfaces what upstream has and lets a human decide
 # per commit whether it's safe to pull in.
 #
-# If the merge attempt below hits conflicts, the PR is still opened with the conflict
-# markers committed as-is so the diff shows exactly what needs manual resolution,
-# rather than silently skipping the sync.
+# If the merge attempt below hits conflicts, the rule-based resolver (XEN-496,
+# .github/xenia/xenia_resolve.py with .github/xenia/resolve-rules.json) settles the
+# predictable ones: README.md keeps ours, package.json is merged key by key (our name,
+# CalVer version, URLs, built-in Talk pin and patch-package; upstream's dependency
+# versions) and package-lock.json is regenerated from it. Anything else is still
+# committed as-is with its conflict markers so the diff shows exactly what needs
+# manual resolution, rather than silently skipping the sync.
 #
 # Drift alarm (XEN-387): an open sync PR is never overwritten, so before this alarm a
 # conflicted PR could sit for weeks while every weekly run finished green with only a
@@ -170,6 +174,15 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
+      # The resolver regenerates package-lock.json with npm, which must match the
+      # engines in package.json (node ^24, npm ^11.3) so the lockfile it writes is the
+      # one the build's npm ci accepts.
+      - name: Set up Node for the conflict resolver
+        if: steps.check.outputs.count != '0' && steps.existing.outputs.pr == ''
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
       - name: Attempt merge of the upstream release
         id: merge
         if: steps.check.outputs.count != '0' && steps.existing.outputs.pr == ''
@@ -203,15 +216,47 @@ jobs:
           # always done this; XEN-387). Our own workflows are restored exactly as main
           # has them, and files upstream added there are removed.
           git checkout --no-overlay HEAD -- .github/workflows/
+
+          # Rule-based conflict resolver (XEN-496). Runs before `git add -A`, which
+          # would otherwise stage every conflicted file, markers and all, as resolved.
+          # status: clean = git merged it; workflows-only = git reported conflicts but
+          # none are left once upstream's .github/workflows/ changes are discarded (the
+          # resolver did nothing, so the PR must not credit it; XEN-497); resolved = the
+          # resolver settled every remaining conflict; conflict = some are left. Resolver
+          # exit 0: nothing left; 3: some left; anything else is a resolver fault, which
+          # warns and commits the remaining conflicts with markers as before.
+          status=clean
+          if [ "$merge_ok" != true ]; then
+            if [ -z "$(git ls-files -u)" ]; then
+              status=workflows-only
+            else
+              rc=0
+              python3 .github/xenia/xenia_resolve.py --report "$RUNNER_TEMP/xenia-resolve.md" || rc=$?
+              case "$rc" in
+                0) status=resolved ;;
+                3) status=conflict ;;
+                *) status=conflict
+                   echo "::warning title=Conflict resolver failed::xenia_resolve.py exited $rc; remaining conflicts are committed with markers as before." ;;
+              esac
+            fi
+          fi
+          echo "status=$status" >> "$GITHUB_OUTPUT"
           git add -A
 
-          if [ "$merge_ok" = true ]; then
-            echo "clean=true" >> "$GITHUB_OUTPUT"
-            git commit -m "Merge nextcloud/talk-desktop release $TAG" -m "Upstream commit $SHA (tag $TAG)."
-          else
-            echo "clean=false" >> "$GITHUB_OUTPUT"
-            git commit -m "Merge nextcloud/talk-desktop release $TAG (conflicts need manual resolution)" -m "Upstream commit $SHA (tag $TAG)."
-          fi
+          case "$status" in
+            clean)
+              echo "clean=true" >> "$GITHUB_OUTPUT"
+              git commit -m "Merge nextcloud/talk-desktop release $TAG" -m "Upstream commit $SHA (tag $TAG)." ;;
+            workflows-only)
+              echo "clean=true" >> "$GITHUB_OUTPUT"
+              git commit -m "Merge nextcloud/talk-desktop release $TAG" -m "Upstream commit $SHA (tag $TAG). Conflicts were only under .github/workflows/, which the sync leaves out." ;;
+            resolved)
+              echo "clean=false" >> "$GITHUB_OUTPUT"
+              git commit -m "Merge nextcloud/talk-desktop release $TAG (conflicts resolved by rule, XEN-496)" -m "Upstream commit $SHA (tag $TAG)." ;;
+            *)
+              echo "clean=false" >> "$GITHUB_OUTPUT"
+              git commit -m "Merge nextcloud/talk-desktop release $TAG (conflicts need manual resolution)" -m "Upstream commit $SHA (tag $TAG)." ;;
+          esac
           if [ "$(git rev-parse HEAD^2)" != "$SHA" ]; then
             echo "::error::The sync commit's second parent is not upstream $TAG ($SHA)."
             exit 1
@@ -269,7 +314,7 @@ jobs:
           SHA: ${{ steps.check.outputs.sha }}
           BRANCH: ${{ steps.merge.outputs.branch }}
           UPSTREAM_LOG: ${{ steps.log.outputs.log }}
-          MERGE_CLEAN: ${{ steps.merge.outputs.clean }}
+          MERGE_STATUS: ${{ steps.merge.outputs.status }}
           DROPPED_WORKFLOWS: ${{ steps.merge.outputs.dropped }}
         run: |
           status_line="This merge was clean."
@@ -278,9 +323,14 @@ jobs:
           # cross-reference on the upstream issue. Four backticks so a subject
           # containing a three-backtick fence cannot close it.
           fence='````'
-          if [ "$MERGE_CLEAN" != "true" ]; then
-            status_line="**This merge has unresolved conflicts** (committed as-is with conflict markers) - resolve them on this branch before merging."
-          fi
+          case "$MERGE_STATUS" in
+            workflows-only)
+              status_line="This merge had conflicts only under .github/workflows/, which this sync leaves out (see below); nothing else conflicted." ;;
+            resolved)
+              status_line="**This merge had conflicts, and the conflict resolver (XEN-496) settled every one of them by rule** (.github/xenia/resolve-rules.json). Its report is in a comment below: check those files, and that package-lock.json installs, before merging." ;;
+            conflict)
+              status_line="**This merge has unresolved conflicts** (committed as-is with conflict markers) - resolve them on this branch before merging. The conflict resolver's report (XEN-496), with what it settled and what it left, is in a comment below." ;;
+          esac
           if [ -z "$DROPPED_WORKFLOWS" ]; then
             DROPPED_WORKFLOWS="(none)"
           fi
@@ -319,16 +369,43 @@ jobs:
           | gh api --method POST "repos/${GITHUB_REPOSITORY}/pulls" --input - \
               --jq '"Opened PR #\(.number): \(.html_url)"'
 
+      # The resolver's report (XEN-496): in the run summary always, and as a comment
+      # on the sync PR this run opened. A failed comment is a warning, not a failed sync.
+      - name: Post the conflict resolver report
+        if: steps.merge.outputs.status == 'conflict' || steps.merge.outputs.status == 'resolved'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BRANCH: ${{ steps.merge.outputs.branch }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
+        run: |
+          report="$RUNNER_TEMP/xenia-resolve.md"
+          if [ ! -s "$report" ]; then
+            echo "::warning::No resolver report at $report."
+            exit 0
+          fi
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$DRY_RUN" = "true" ]; then
+            exit 0
+          fi
+          number=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&head=${GITHUB_REPOSITORY_OWNER}:${BRANCH}" --jq '.[0].number // empty' || true)
+          if [ -z "$number" ]; then
+            echo "::warning::No open PR for $BRANCH; the resolver report is only in this run's summary."
+            exit 0
+          fi
+          jq -n --rawfile body "$report" '{body: $body}' \
+          | gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${number}/comments" --input - --jq '"Posted the resolver report on PR #'"$number"': \(.html_url)"' \
+          || echo "::warning::Could not comment on PR #$number; the resolver report is only in this run's summary."
+
       - name: Dry run report
         if: steps.check.outputs.count != '0' && steps.existing.outputs.pr == '' && inputs.dry_run == true
         env:
           UPSTREAM_COUNT: ${{ steps.check.outputs.count }}
           TAG: ${{ steps.check.outputs.tag }}
           BRANCH: ${{ steps.merge.outputs.branch }}
-          MERGE_CLEAN: ${{ steps.merge.outputs.clean }}
+          MERGE_STATUS: ${{ steps.merge.outputs.status }}
           BASE: ${{ github.event.repository.default_branch }}
         run: |
-          msg="DRY RUN: would replace $BRANCH in $GITHUB_REPOSITORY with $(git rev-parse --short HEAD) and open a PR against $BASE for upstream release $TAG ($UPSTREAM_COUNT upstream commit(s), clean merge: $MERGE_CLEAN). Nothing was pushed."
+          msg="DRY RUN: would replace $BRANCH in $GITHUB_REPOSITORY with $(git rev-parse --short HEAD) and open a PR against $BASE for upstream release $TAG ($UPSTREAM_COUNT upstream commit(s), merge status: $MERGE_STATUS). Nothing was pushed."
           echo "::notice title=Upstream sync dry run::$msg"
           echo "$msg" >> "$GITHUB_STEP_SUMMARY"
 

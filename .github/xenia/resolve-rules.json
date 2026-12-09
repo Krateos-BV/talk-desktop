@@ -1,0 +1,45 @@
+{
+  "_comment": [
+    "Rules for .github/xenia/xenia_resolve.py (XEN-496). Read by the upstream sync",
+    "after a conflicted merge of a nextcloud/talk-desktop release. The first rule",
+    "whose pattern matches a conflicted path decides it; a path no rule matches",
+    "stays a needs-human conflict, committed with its markers. Patterns are",
+    "repo-relative: * matches within one path segment, ** across segments.",
+    "take: ours = this fork's whole file; theirs = upstream's whole file;",
+    "ours-hunks = git merge-file --ours; package-json = key-level three-way merge:",
+    "keep_ours key paths always keep this fork's value (present or absent); an",
+    "entry of an upstream_wins section takes upstream's value (an entry only this",
+    "fork added stays, one upstream removed goes); any other key only one side",
+    "changed takes that side, and one both sides changed leaves the file",
+    "needs-human; npm-lockfile = upstream's lockfile brought in line with the merged",
+    "package.json by `command`, run only once that package.json is settled."
+  ],
+  "rules": [
+    {
+      "paths": ["README.md"],
+      "take": "ours",
+      "why": "The Xenia README replaces upstream's."
+    },
+    {
+      "paths": ["package.json"],
+      "take": "package-json",
+      "keep_ours": [
+        ["name"],
+        ["version"],
+        ["bugs"],
+        ["repository"],
+        ["dependencies", "@nextcloud/talk"],
+        ["devDependencies", "patch-package"],
+        ["scripts", "postinstall"]
+      ],
+      "upstream_wins": ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides"],
+      "why": "Name, CalVer version, issue and repo URLs, the built-in Talk pin (changed only in its own PR) and the patch-package hook are this fork's; dependency versions follow upstream."
+    },
+    {
+      "paths": ["package-lock.json"],
+      "take": "npm-lockfile",
+      "command": ["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"],
+      "why": "Never merged by hand: regenerated after package.json is settled."
+    }
+  ]
+}

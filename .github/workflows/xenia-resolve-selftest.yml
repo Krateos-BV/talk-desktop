@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: 2026 XeniaCloud
+# SPDX-License-Identifier: MIT
+
+name: Conflict resolver self-test
+
+# XEN-496: the upstream sync runs .github/xenia/xenia_resolve.py after a conflicted
+# merge. This proves the resolver and its rules on every change to them: synthetic
+# cases, plus a replay of the real v2.3.5 sync merge (f3a2feab, XEN-397, the 18 Nov
+# Talk conflicts in 5 files). README.md and package.json must come out byte-identical
+# to the human resolution, package-lock.json must keep the human's built-in Talk
+# commit and direct dependency versions, and the two source files must be left alone.
+# The replay needs full history (a shallow clone has no merge base and yields
+# different conflicts; blob:none keeps the clone small) and npm with network access
+# to regenerate the lockfile, on the Node the sync itself uses.
+
+on:
+  pull_request:
+    paths:
+      - '.github/xenia/xenia_resolve.py'
+      - '.github/xenia/resolve-rules.json'
+      - '.github/xenia/test_xenia_resolve.py'
+      - '.github/workflows/xenia-upstream-sync.yml'
+      - '.github/workflows/xenia-resolve-selftest.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xenia-resolve-selftest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Validate the shipped rules
+        run: python3 .github/xenia/xenia_resolve.py --check-rules
+
+      - name: Run the self-test
+        env:
+          XENIA_RESOLVE_REQUIRE_REPLAY: '1'
+        run: |
+          git config --global user.name selftest
+          git config --global user.email selftest@example.invalid
+          python3 -I .github/xenia/test_xenia_resolve.py
