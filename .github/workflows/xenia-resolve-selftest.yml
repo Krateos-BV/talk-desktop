@@ -10,8 +10,10 @@ name: Conflict resolver self-test
 # to the human resolution, package-lock.json must keep the human's built-in Talk
 # commit and direct dependency versions, and the two source files must be left alone.
 # The replay needs full history (a shallow clone has no merge base and yields
-# different conflicts; blob:none keeps the clone small) and npm with network access
-# to regenerate the lockfile, on the Node the sync itself uses.
+# different conflicts) with blobs: a blob:none clone failed here because git's lazy
+# blob fetch during the replayed merge was refused ("upload-pack: not our ref"). It
+# also needs npm with network access to regenerate the lockfile, on the Node the
+# sync itself uses.
 
 on:
   pull_request:
@@ -38,7 +40,6 @@ jobs:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           fetch-depth: 0
-          filter: blob:none
           persist-credentials: false
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
