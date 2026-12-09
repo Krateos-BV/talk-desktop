@@ -378,9 +378,10 @@ class ReplayXen397Test(unittest.TestCase):
         work = tempfile.mkdtemp(prefix="xenia-replay-")
         try:
             run(root, "git", "worktree", "add", "-q", "--detach", work, merge + "^1")
-            run(work, "git", "config", "user.name", "test")
-            run(work, "git", "config", "user.email", "test@example.invalid")
-            merged = run(work, "git", "merge", "--no-commit", "--no-ff", merge + "^2", check=False)
+            # Identity through -c, never `git config`: a worktree shares the checkout's
+            # config, so that would rewrite the developer's own user.name.
+            merged = run(work, "git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                         "merge", "--no-commit", "--no-ff", merge + "^2", check=False)
             self.assertNotEqual(merged.returncode, 0, "the replayed merge should conflict")
             before = set(run(work, "git", "diff", "--name-only", "--diff-filter=U").stdout.split("\n")) - {""}
             self.assertEqual(before, {"README.md", "package.json", "package-lock.json",
