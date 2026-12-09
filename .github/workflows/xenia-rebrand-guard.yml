@@ -1,0 +1,74 @@
+# SPDX-FileCopyrightText: 2026 XeniaCloud
+# SPDX-License-Identifier: MIT
+
+name: Rebrand Guard
+
+# Fails any pull request, or any push to main, whose tree brings back upstream
+# branding, ids or update sources (XEN-495, the talk-desktop half of XEN-476).
+# The rules and their baselines live in .github/xenia/rebrand-guard.py; this
+# file only runs it.
+#
+# Why: an upstream sync merges thousands of upstream lines. A conflict
+# resolved the wrong way, or a new upstream file, can quietly restore a
+# com.nextcloud id, the Nextcloud Talk name, the nextcloud-releases update
+# channel, an editable server field with nextcloud.com links, upstream's 2.x
+# version or a job on the dead ubuntu-latest-low label. On an upstream sync PR
+# (branch upstream-sync/*) it also fails a change to the built-in Talk pin,
+# which belongs in its own PR. Nothing failed a PR for any of those before.
+#
+# Like the conflict-marker guard it needs no SDK, toolchain or secrets, so it
+# can be made a required status check (a branch-protection change, Vasilis
+# only) without waiting on a platform build.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rebrand-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rebrand-guard:
+    name: rebrand-guard
+    # MUST be a real, matchable label: ubuntu-latest-low never gets a runner
+    # here and would hold the run in "queued" forever (XNT-197).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        # On pull_request this is the prospective merge commit: the tree that
+        # would land on main. Depth 2 keeps its first parent, which is the
+        # base the merge was computed against (needed for the Talk pin rule).
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      # A guard that cannot fail is worse than no guard (XNT-197). The
+      # self-test plants each forbidden pattern on top of this tree and
+      # requires the matching rule to fire. Either step failing fails the job.
+      - name: Self-test the rules
+        run: python3 .github/xenia/rebrand-guard.py --self-test
+
+      - name: Check the tree for rebrand regressions
+        # Runs even if the self-test failed, so a red run always lists the
+        # actual regressions as annotations.
+        if: ${{ !cancelled() }}
+        env:
+          # Passed through env, never interpolated into the script: a branch
+          # name is attacker-controlled text on a fork PR.
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [[ "$HEAD_REF" == upstream-sync/* ]]; then
+            python3 .github/xenia/rebrand-guard.py --sync-base HEAD^1
+          else
+            python3 .github/xenia/rebrand-guard.py
+          fi
