@@ -215,7 +215,7 @@ async function login() {
 						:inputClass="{ 'login-box__server--predefined': enforceDomain }"
 						:placeholder="!enforceDomain ? 'https://try.nextcloud.com' : undefined"
 						inputmode="url"
-						:readonly="false"
+						:readonly="enforceDomain"
 						:success="state === 'success'"
 						:error="state === 'error'"
 						:helperText="stateText"
@@ -230,8 +230,7 @@ async function login() {
 						wide>
 						<template #icon>
 							<IconArrowRight :size="20" />
-							<a href="https://nextcloud.com/sign-up/">Sign up</a>
-</template>
+						</template>
 						{{ t('talk_desktop', 'Log in') }}
 					</NcButton>
 					<NcButton

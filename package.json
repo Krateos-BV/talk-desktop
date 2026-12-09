@@ -1,6 +1,6 @@
 {
   "name": "talk-desktop",
-  "version": "2.3.5",
+  "version": "26.11.20.0",
   "private": true,
   "bugs": {
     "url": "https://github.com/Krateos-BV/talk-desktop/issues",
@@ -136,5 +136,5 @@
     "sharp": true
   },
   "desktopName": "eu.xeniacloud.talk.desktop",
-  "productName": "Nextcloud Talk"
+  "productName": "Xenia Talk"
 }
