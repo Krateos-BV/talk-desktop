@@ -385,7 +385,8 @@ class ReplayXen397Test(unittest.TestCase):
             self.assertNotEqual(merged.returncode, 0, "the replayed merge should conflict")
             before = set(run(work, "git", "diff", "--name-only", "--diff-filter=U").stdout.split("\n")) - {""}
             self.assertEqual(before, {"README.md", "package.json", "package-lock.json",
-                                      "src/app/githubRelease.service.ts", "src/main.js"})
+                                      "src/app/githubRelease.service.ts", "src/main.js"},
+                             "git merge output:\n" + merged.stdout + merged.stderr)
             untouched = {p: run(work, "git", "hash-object", p).stdout for p in ("src/app/githubRelease.service.ts", "src/main.js")}
 
             result = run(work, sys.executable, SCRIPT, "--rules", RULES, check=False)
