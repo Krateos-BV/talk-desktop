@@ -49,7 +49,7 @@ if (isWindows && process.env.NODE_ENV === 'production') {
 		app.setAppUserModelId(`com.squirrel.${BUILD_CONFIG.applicationNameSanitized}.${BUILD_CONFIG.applicationNameSanitized}`)
 	} else {
 		// MSI installer - normal AppID
-		app.setAppUserModelId(BUILD_CONFIG.winAppId)
+		app.setAppUserModelId('com.nextcloud.talk')
 	}
 }
 
