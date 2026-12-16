@@ -50,9 +50,21 @@ concurrency:
 
 jobs:
   build-windows:
-    runs-on: windows-latest
+    # XEN-405: a manual (workflow_dispatch) run on main builds on the Dell E7440 runner
+    # when the repo variable XENIA_WINDOWS_BUILD_RUNNER is set (JSON label list). Unset or
+    # empty means GitHub-hosted, so deleting the variable is the rollback. Never for
+    # pull_request or push, so no pull request code ever reaches the Dell, and the job
+    # holds no signing secrets (permissions: contents read, nothing else). The runner
+    # group only accepts this workflow at refs/heads/main (Vasilis-only org setting).
+    runs-on: ${{ (vars.XENIA_WINDOWS_BUILD_RUNNER != '' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') && fromJSON(vars.XENIA_WINDOWS_BUILD_RUNNER) || 'windows-latest' }}
     steps:
+      - name: Record start time
+        shell: pwsh
+        run: '"BUILD_START=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append'
+
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -91,6 +103,16 @@ jobs:
           name: xenia-talk-windows
           path: out/make/**
           if-no-files-found: error
+
+      # XEN-405: build time per runner, so hosted and Dell runs of the same commit can
+      # be compared from the run summary.
+      - name: Record build time
+        if: always()
+        shell: pwsh
+        run: |
+          $secs = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$env:BUILD_START
+          "Windows build on runner '$($env:RUNNER_NAME)' ($($env:RUNNER_ENVIRONMENT)): $([int]($secs / 60)) min $($secs % 60) s, commit $($env:GITHUB_SHA)" |
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 
   build-macos:
     # Runs on the Mac Mini runners (XEN-325 / XEN-326; all macOS CI on the Minis,
