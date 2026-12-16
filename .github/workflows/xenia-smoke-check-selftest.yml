@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 XeniaCloud
+# SPDX-License-Identifier: MIT
+
+name: Smoke source-run check self-test
+
+# XEN-391: proves the "Verify the source run" step of xenia-windows-smoke.yml accepts
+# only push builds of main (Xenia CI) or of a real v* tag (Xenia Release) from this
+# repository, and refuses case variants, the wrong workflow file, a branch posing as
+# a tag, and a run_id with a trailing newline. Hosted Ubuntu, no secrets.
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/xenia-windows-smoke.yml'
+      - '.github/workflows/xenia-smoke-check-selftest.yml'
+      - '.github/scripts/test-verify-source-run.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xenia-smoke-check-selftest-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the source-run check tests
+        run: .github/scripts/test-verify-source-run.sh
