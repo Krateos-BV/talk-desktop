@@ -1,0 +1,219 @@
+# SPDX-FileCopyrightText: 2026 XeniaCloud
+# SPDX-License-Identifier: MIT
+
+name: Xenia Release Prep
+
+# XEN-479: prepares a Talk release up to, and not including, the tag.
+#
+#   1. Dispatch this workflow on main. It works out the next CalVer version (see
+#      .github/scripts/next-calver.sh), and opens a PR "chore(release): bump version
+#      to X" that changes package.json and package-lock.json and nothing else.
+#   2. Review and merge that PR (merge commit, as for earlier bump PRs).
+#   3. The merge starts the signed dispatch build on main (xenia-ci.yml
+#      workflow_dispatch, the run that signs, notarises and staples) and the PR gets
+#      a comment with the run, the merge commit and the tag command.
+#
+# Still by hand, on purpose: the real login test of that artifact, and pushing the
+# tag. This workflow never creates, moves or pushes a tag, never touches a release,
+# and reads no signing secret. xenia-release.yml (the tag-push release) is unchanged.
+#
+# The version PR is opened with the same GitHub App token as the upstream sync
+# (XENIA_SYNC_APP_PRIVATE_KEY), because a PR opened with GITHUB_TOKEN does not start
+# the pull_request checks. The build itself is started with GITHUB_TOKEN: a
+# workflow_dispatch made with it is allowed and needs only `actions: write`.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: xenia-release-prep
+  cancel-in-progress: false
+
+jobs:
+  bump-pr:
+    name: Open the version bump PR
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Only from main
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow on main (got ${GITHUB_REF})."
+            exit 1
+          fi
+
+      - name: Mint a GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: Iv23li86RZXU8iKG6Dx1
+          private-key: ${{ secrets.XENIA_SYNC_APP_PRIVATE_KEY }}
+
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Refuse if a release prep is already open
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          open=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" \
+            --jq '[.[] | select(.head.ref | startswith("release-prep/"))] | map("#\(.number) \(.head.ref)") | join(", ")')
+          if [ -n "$open" ]; then
+            echo "::error::A release prep PR is already open: $open. Merge or close it first."
+            exit 1
+          fi
+
+      - name: Work out the next version
+        id: version
+        run: |
+          set -euo pipefail
+          current=$(node -p "require('./package.json').version")
+          # main must not already carry a version that has no tag: that bump is
+          # waiting for its build and tag, and a second bump would skip it.
+          if git rev-parse -q --verify "refs/tags/v${current}" >/dev/null; then
+            :
+          else
+            echo "::error::main already carries version ${current}, which has no tag yet. Build and tag that one (xenia-ci.yml dispatch, then the tag), or reset package.json first."
+            exit 1
+          fi
+          next=$(.github/scripts/next-calver.sh talk)
+          echo "current=${current} next=${next}"
+          echo "current=${current}" >> "${GITHUB_OUTPUT}"
+          echo "next=${next}" >> "${GITHUB_OUTPUT}"
+
+      - name: Bump package.json and package-lock.json
+        env:
+          NEXT: ${{ steps.version.outputs.next }}
+        run: |
+          set -euo pipefail
+          # Not `npm version`: it rewrites the four-part CalVer to "26.12.1-6.0".
+          node .github/scripts/set-version.mjs "${NEXT}"
+          changed=$(git status --porcelain | sed 's/^...//' | sort | tr '\n' ' ')
+          if [ "${changed}" != "package-lock.json package.json " ]; then
+            echo "::error::Expected only package.json and package-lock.json to change, got: ${changed}"
+            exit 1
+          fi
+          # Each file may change only on its version lines (the lockfile has two).
+          n=$(git diff -U0 | grep -E '^[+-][^+-]' | grep -vcE '^[+-]\s*"version": "') || n=0
+          if [ "${n}" != "0" ]; then
+            echo "::error::The bump changed more than version lines:"
+            git diff -U0
+            exit 1
+          fi
+          git diff --stat
+
+      - name: Commit, push and open the PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          CURRENT: ${{ steps.version.outputs.current }}
+          NEXT: ${{ steps.version.outputs.next }}
+        run: |
+          set -euo pipefail
+          BRANCH="release-prep/v${NEXT}"
+          git config user.name "xenia-upstream-sync[bot]"
+          git config user.email "xenia-upstream-sync[bot]@users.noreply.github.com"
+          git checkout -b "${BRANCH}"
+          git add package.json package-lock.json
+          git commit -q -m "chore(release): bump version to ${NEXT}" -m "Opened by the Xenia Release Prep workflow (XEN-479).
+
+          Refs: XEN-479"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "${BRANCH}"
+
+          body=$(cat <<BODY
+          Release prep for **v${NEXT}** (main is at ${CURRENT}). Changes \`package.json\` and \`package-lock.json\` version lines only.
+
+          **What happens next**
+          1. Merge this PR with **Create a merge commit**, as for earlier bump PRs.
+          2. The merge starts the signed dispatch build on main (\`xenia-ci.yml\`) and this PR gets a comment with the run and the tag command.
+          3. Real login test of that artifact, by hand.
+          4. Vasilis pushes the tag. Nothing here creates or pushes a tag.
+
+          Opened by the Xenia Release Prep workflow (XEN-479).
+          BODY
+          )
+          jq -n --arg title "chore(release): bump version to ${NEXT}" --arg head "${BRANCH}" --arg body "${body}" \
+            '{title:$title, head:$head, base:"main", body:$body}' \
+            | gh api --method POST "repos/${GITHUB_REPOSITORY}/pulls" --input - --jq '"Opened \(.html_url)"'
+
+  start-signed-build:
+    name: Start the signed build on main
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.merged == true
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && startsWith(github.event.pull_request.head.ref, 'release-prep/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+      MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+    steps:
+      - name: Check main carries the version from the branch name
+        id: check
+        run: |
+          set -euo pipefail
+          version="${PR_BRANCH#release-prep/v}"
+          pkg=$(gh api "repos/${GITHUB_REPOSITORY}/contents/package.json?ref=${MERGE_SHA}" --jq .content | base64 -d | jq -r .version)
+          echo "branch version=${version} package.json at ${MERGE_SHA}=${pkg}"
+          if [ "${version}" != "${pkg}" ]; then
+            echo "::error::package.json at the merge commit says ${pkg}, the branch says ${version}. Not starting a build."
+            exit 1
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Dispatch the signed build on main
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          since=$(date -u +%FT%TZ)
+          gh workflow run xenia-ci.yml --repo "${GITHUB_REPOSITORY}" --ref main
+          # The dispatch API returns nothing, so look the run up.
+          run_url=""
+          for _ in 1 2 3 4 5 6; do
+            sleep 5
+            run_url=$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/xenia-ci.yml/runs" \
+              -f event=workflow_dispatch -f branch=main -f "created=>=${since}" -f per_page=1 \
+              --jq '.workflow_runs[0].html_url // empty')
+            [ -z "${run_url}" ] || break
+          done
+          run_url="${run_url:-https://github.com/${GITHUB_REPOSITORY}/actions/workflows/xenia-ci.yml}"
+          {
+            echo "### Release prep v${VERSION}"
+            echo "Signed build: ${run_url}"
+            echo "Merge commit: \`${MERGE_SHA}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          body=$(cat <<BODY
+          Signed build on main started: ${run_url}
+
+          After it is green: real login test of the artifact, then Vasilis tags the merge commit of this PR:
+
+          \`\`\`
+          git fetch origin main
+          git tag v${VERSION} ${MERGE_SHA}
+          git push origin v${VERSION}
+          \`\`\`
+
+          If main has moved on since this merge, the build above is of a newer commit than the tag; re-run the build or tag the commit that was tested.
+          BODY
+          )
+          jq -n --arg body "${body}" '{body:$body}' \
+            | gh api --method POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --input - --jq '"Commented: \(.html_url)"'
