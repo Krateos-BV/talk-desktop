@@ -79,19 +79,35 @@ jobs:
       # A dispatch can name any run id, including a fork pull request's CI run. Only
       # artifacts built from this repo's main (Xenia CI) or a v* tag (Xenia Release) by a
       # push may reach the Dell. Checked for workflow_run too, as a second line.
+      # XEN-391 hardening: every comparison is case-sensitive (-ceq, -cmatch); the run
+      # must come from the expected workflow file (run.path), not just carry its name;
+      # run_id is anchored with \A and \z ($ would also accept a trailing newline); and a
+      # release run's head_branch must be a real tag in this repository (refs API), not
+      # a branch that happens to be called v1. Tested by test-verify-source-run.sh.
       - name: Verify the source run is a push build of main or a v* tag
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:RUN_ID -notmatch '^[0-9]+$') { throw 'run_id must be a number.' }
+          if ($env:RUN_ID -cnotmatch '\A[0-9]+\z') { throw 'run_id must be a number.' }
           $h = @{ Authorization = "Bearer $env:GH_TOKEN"; 'User-Agent' = 'xenia-windows-smoke'; Accept = 'application/vnd.github+json' }
           $run = Invoke-RestMethod -Headers $h "https://api.github.com/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:RUN_ID"
-          $okCi  = $run.name -eq 'Xenia CI (unsigned build)' -and $run.head_branch -eq 'main'
-          $okRel = $run.name -eq 'Xenia Release' -and $run.head_branch -match '^v[0-9]'
+          # run.path is ".github/workflows/<file>", with "@<ref>" appended on some API versions.
+          $okCi  = $run.name -ceq 'Xenia CI (unsigned build)' -and $run.path -cmatch '\A\.github/workflows/xenia-ci\.yml(@.+)?\z' -and $run.head_branch -ceq 'main'
+          $okRel = $run.name -ceq 'Xenia Release' -and $run.path -cmatch '\A\.github/workflows/xenia-release\.yml(@.+)?\z' -and $run.head_branch -cmatch '\Av[0-9]'
           $reasons = @()
-          if ($run.event -ne 'push') { $reasons += 'event is not push' }
-          if ($run.repository.full_name -ne $env:GITHUB_REPOSITORY -or $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY) { $reasons += 'built from another repository' }
-          if (-not ($okCi -or $okRel)) { $reasons += 'not Xenia CI on main or Xenia Release on a v* tag' }
-          if ($run.conclusion -ne 'success') { $reasons += 'run did not succeed' }
+          if ($run.event -cne 'push') { $reasons += 'event is not push' }
+          if ($run.repository.full_name -cne $env:GITHUB_REPOSITORY -or $run.head_repository.full_name -cne $env:GITHUB_REPOSITORY) { $reasons += 'built from another repository' }
+          if (-not ($okCi -or $okRel)) { $reasons += 'not Xenia CI on main or Xenia Release on a v* tag (name, workflow file and ref are all checked)' }
+          if ($run.conclusion -cne 'success') { $reasons += 'run did not succeed' }
+          if ($okRel -and -not $reasons) {
+            # head_branch holds a tag name for a tag push, but a branch named v1 would pass
+            # the pattern above. Ask the refs API whether the tag exists, and that it
+            # points where the run says (a lightweight tag's object is the commit itself).
+            try {
+              $ref = Invoke-RestMethod -Headers $h "https://api.github.com/repos/$env:GITHUB_REPOSITORY/git/ref/tags/$([uri]::EscapeDataString($run.head_branch))"
+              if ($ref.ref -cne "refs/tags/$($run.head_branch)") { $reasons += 'tag ref does not match' }
+              elseif ($ref.object.type -ceq 'commit' -and $ref.object.sha -cne $run.head_sha) { $reasons += 'tag does not point at the run commit' }
+            } catch { $reasons += "head_branch '$($run.head_branch)' is not a tag in this repository" }
+          }
           if ($reasons) { throw "Refusing run $($env:RUN_ID): $($reasons -join '; ')." }
           Write-Host "Source run $($env:RUN_ID) accepted (push build, $($run.head_sha))."
           # A release run's candidate is its tag (validated above); a CI build of main has none.
