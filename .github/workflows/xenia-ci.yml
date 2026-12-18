@@ -59,8 +59,8 @@ jobs:
     runs-on: ${{ (vars.XENIA_WINDOWS_BUILD_RUNNER != '' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') && fromJSON(vars.XENIA_WINDOWS_BUILD_RUNNER) || 'windows-latest' }}
     steps:
       - name: Record start time
-        shell: pwsh
-        run: '"BUILD_START=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append'
+        shell: powershell
+        run: '"BUILD_START=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())" | Out-File -FilePath $env:GITHUB_ENV -Encoding ascii -Append'
 
       - uses: actions/checkout@v4
         with:
@@ -73,7 +73,7 @@ jobs:
       # WiX v3 ships preinstalled on windows-latest. `winget install` exits 1 when the
       # package is already present and has no upgrade, so only install if it is missing.
       - name: Set up WiX Toolset
-        shell: pwsh
+        shell: powershell
         run: |
           function Find-Wix {
             Get-ChildItem 'C:\Program Files (x86)' -Filter 'WiX Toolset v*' -Directory -ErrorAction SilentlyContinue |
@@ -87,7 +87,7 @@ jobs:
           if (-not $wix) { throw 'WiX Toolset not found after install attempt' }
           $bin = Join-Path $wix.FullName 'bin'
           Write-Host "Using WiX at $bin"
-          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding ascii -Append
 
       - name: Package Windows (MSI + EXE)
         env:
@@ -108,11 +108,11 @@ jobs:
       # be compared from the run summary.
       - name: Record build time
         if: always()
-        shell: pwsh
+        shell: powershell
         run: |
           $secs = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$env:BUILD_START
           "Windows build on runner '$($env:RUNNER_NAME)' ($($env:RUNNER_ENVIRONMENT)): $([int]($secs / 60)) min $($secs % 60) s, commit $($env:GITHUB_SHA)" |
-            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding ascii -Append
 
   build-macos:
     # Runs on the Mac Mini runners (XEN-325 / XEN-326; all macOS CI on the Minis,
