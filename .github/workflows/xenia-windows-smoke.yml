@@ -8,6 +8,9 @@ name: Xenia Windows smoke test
 # Then it does the same as an upgrade over the release before the candidate. XEN-390,
 # XEN-400. Last, it uninstalls and checks the install folder is gone (XEN-417).
 #
+# Login kept across the upgrade (XEN-395): the previous release is signed in with a test
+# account, and after the upgrade the app must still hold a session the server accepts.
+#
 # Why: XEN-386 (the MSI installed but the app never started) passed every build check,
 # because nothing ever opened the installed app. Hosted runners have no real desktop
 # session, so this runs on the Dell E7440 runner, inside Windows Sandbox: every run
@@ -20,7 +23,9 @@ name: Xenia Windows smoke test
 # Never runs pull request code: triggers are workflow_run (always runs this file from
 # main) for push events only (Xenia CI on main, Xenia Release on v* tags), and
 # workflow_dispatch. The org runner group only accepts this file at refs/heads/main.
-# No secrets are used; the job token only reads artifacts and releases.
+# The job token only reads artifacts and releases. The only other secrets are the test
+# account XENIA_SMOKE_USER / XENIA_SMOKE_APP_PASSWORD (no data, revocable app password).
+# Without them the login check is skipped and the sandbox has no network.
 
 on:
   workflow_run:
@@ -35,6 +40,10 @@ on:
         description: "Release tag to upgrade from (empty = newest published release older than the candidate, 'none' = skip upgrade test)"
         required: false
         default: ""
+      break_session:
+        description: "Negative control: sign out before the upgrade, so the login check must fail"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -176,6 +185,10 @@ jobs:
           $rel.tag_name | Out-File -Encoding ascii "$env:SMOKE\in\previous-tag.txt"
 
       - name: Write the in-sandbox test script
+        env:
+          SMOKE_USER: ${{ secrets.XENIA_SMOKE_USER }}
+          SMOKE_PASSWORD: ${{ secrets.XENIA_SMOKE_APP_PASSWORD }}
+          BREAK_SESSION: ${{ inputs.break_session }}
         run: |
           $ErrorActionPreference = 'Stop'
           @'
@@ -217,12 +230,140 @@ jobs:
                       why = $(if ($ok) { '' } elseif ($procs.Count -eq 0) { 'App not running 30 s after launch' } else { 'Running but no window' }) }
           }
 
+          # XEN-395, login kept across the upgrade. The app is driven through its DevTools port
+          # (loopback only, inside the sandbox): seed a session, then ask the app what it holds
+          # and ask the server whether it still accepts it.
+          $port = 9222
+
+          function StopTalk { Get-Process -Name 'Xenia Talk' -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 3 }
+
+          function StartTalkDebug {
+            StopTalk
+            $app = Get-ChildItem 'C:\Program Files\Xenia Talk' -Directory -Filter 'app-*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            $lnk = "$env:TEMP\talk-debug.lnk"
+            $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+            $s.TargetPath = "$($app.FullName)\Xenia Talk.exe"
+            $s.Arguments = "--remote-debugging-port=$port"
+            $s.Save()
+            Start-Process explorer.exe -ArgumentList "`"$lnk`""
+          }
+
+          function WaitPage($pattern, $seconds) {
+            $deadline = (Get-Date).AddSeconds($seconds)
+            while ((Get-Date) -lt $deadline) {
+              try {
+                # Assign first: Windows PowerShell emits a JSON array as one object until enumerated.
+                $list = Invoke-RestMethod "http://127.0.0.1:$port/json/list" -TimeoutSec 5
+                $page = $list | Where-Object { $_.type -eq 'page' -and $_.url -match $pattern } | Select-Object -First 1
+                if ($page) { return $page }
+              } catch { }
+              Start-Sleep 2
+            }
+            return $null
+          }
+
+          function Eval($page, $expression) {
+            $ws = New-Object System.Net.WebSockets.ClientWebSocket
+            $cts = New-Object System.Threading.CancellationTokenSource 60000
+            try {
+              $ws.ConnectAsync([uri]$page.webSocketDebuggerUrl, $cts.Token).Wait()
+              $json = @{ id = 1; method = 'Runtime.evaluate'; params = @{ expression = $expression; awaitPromise = $true; returnByValue = $true } } | ConvertTo-Json -Depth 4 -Compress
+              $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+              $ws.SendAsync((New-Object 'System.ArraySegment[byte]' -ArgumentList @(, $bytes)), 'Text', $true, $cts.Token).Wait()
+              $buffer = New-Object byte[] 65536
+              while ($true) {
+                $message = New-Object System.IO.MemoryStream
+                do {
+                  $task = $ws.ReceiveAsync((New-Object 'System.ArraySegment[byte]' -ArgumentList @(, $buffer)), $cts.Token)
+                  $task.Wait()
+                  $message.Write($buffer, 0, $task.Result.Count)
+                } while (-not $task.Result.EndOfMessage)
+                $reply = [Text.Encoding]::UTF8.GetString($message.ToArray()) | ConvertFrom-Json
+                if ($reply.id -eq 1) {
+                  if ($reply.result.exceptionDetails) { throw 'DevTools evaluation raised an exception.' }
+                  return $reply.result.result.value
+                }
+              }
+            } finally { $ws.Dispose(); $cts.Dispose() }
+          }
+
+          # Ask the app to quit, so Chromium flushes its storage; force only if it does not.
+          function QuitTalk($page) {
+            Start-Sleep 10
+            try { Eval $page 'window.TALK_DESKTOP.quit()' | Out-Null } catch { }
+            $deadline = (Get-Date).AddSeconds(20)
+            while ((Get-Process -Name 'Xenia Talk' -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
+            StopTalk
+          }
+
+          function SignIn($login) {
+            StartTalkDebug
+            $page = WaitPage '/talk_desktop__window_authentication/' 90
+            if (-not $page) { StopTalk; return @{ step = 'sign-in-previous'; ok = $false; why = 'Previous release showed no login window' } }
+            $data = @{ serverUrl = $login.server; userMetadata = $null; capabilities = $null
+                       version = @{ nextcloud = $null; talk = $null; desktop = $null }
+                       credentials = @{ server = $login.server; user = $login.user; password = $login.password }
+                       talkHash = $null; talkHashDirty = $false } | ConvertTo-Json -Depth 4 -Compress
+            Eval $page "localStorage.setItem('AppData', $($data | ConvertTo-Json))" | Out-Null
+            QuitTalk $page
+            return @{ step = 'sign-in-previous'; ok = $true; why = '' }
+          }
+
+          # A session is kept when the app opens Talk (not the login window), still holds the
+          # account, and the server accepts what it holds.
+          function TestSession($step, $login, [switch]$SignOut) {
+            StartTalkDebug
+            $page = WaitPage '/talk_desktop__window_(talk|authentication)/' 120
+            $why = ''
+            if (-not $page) { $why = 'Neither the Talk window nor the login window appeared' }
+            elseif ($page.url -match 'window_authentication') { $why = 'The app shows the login window' }
+            else {
+              Start-Sleep 10
+              $stored = Eval $page 'window.TALK_DESKTOP.getAppData().then(d => d.credentials)'
+              if (-not $stored -or $stored.user -cne $login.user) { $why = 'The app holds no session for the test account' }
+              else {
+                $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($stored.user):$($stored.password)"))
+                try {
+                  $me = Invoke-RestMethod "$($login.server)/ocs/v2.php/cloud/user?format=json" -TimeoutSec 30 -UserAgent 'xenia-windows-smoke' -Headers @{ Authorization = "Basic $basic"; 'OCS-APIRequest' = 'true' }
+                  if (-not $me.ocs.data.id) { $why = 'The server answered without a user' }
+                } catch { $why = "The server refused the stored session (HTTP $([int]$_.Exception.Response.StatusCode))" }
+              }
+              Shot $step
+              if ($SignOut -and -not $why) {
+                # Signing out destroys this window, so the reply may never arrive.
+                try { Eval $page 'window.TALK_DESKTOP.logout()' | Out-Null } catch { }
+                $page = WaitPage '/talk_desktop__window_authentication/' 60
+                if (-not $page) { $why = 'Sign-out for the negative control did not reach the login window' }
+              }
+            }
+            if ($page) { QuitTalk $page } else { StopTalk }
+            return @{ step = $step; ok = ($why -eq ''); why = $why }
+          }
+
+          function StartFromMenu {
+            $lnk = Get-ChildItem 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs', "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter '*Xenia Talk*.lnk' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($lnk) { Start-Process explorer.exe -ArgumentList "`"$($lnk.FullName)`""; Start-Sleep 20 }
+          }
+
           try {
+            $login = $null
+            if (Test-Path "$in\login.json") {
+              $login = Get-Content "$in\login.json" -Raw | ConvertFrom-Json
+              # Tells the host to delete the file: the password stays in this process only.
+              'read' | Out-File -Encoding ascii "$out\login-read.txt"
+            }
             if (Test-Path "$in\previous.msi") {
               $rc = Install 'previous' "$in\previous.msi"
               $result.steps += @{ step = 'install-previous'; ok = ($rc -eq 0); exit_code = $rc }
               # The previous release may itself be broken (v26.10.31.0 is: XEN-386). Recorded, not gating.
               $r = LaunchAndCheck 'launch-previous'; $r.gating = $false; $result.steps += $r
+              if ($login) {
+                $result.steps += SignIn $login
+                # XEN-395 negative control: break_session signs out once the session is proven.
+                $result.steps += TestSession 'session-before-upgrade' $login -SignOut:$login.break_session
+                # Left running for the upgrade, as below.
+                StartFromMenu
+              }
             }
             # XEN-411: the previous app is deliberately left running, as it is for a user who
             # upgrades with Talk open in the tray. The installer must close it itself.
@@ -242,6 +383,11 @@ jobs:
             $bad = @(Select-String -Path "$out\candidate-msi.log" -Pattern 'Missing folder property' -SimpleMatch -ErrorAction SilentlyContinue)
             $result.steps += @{ step = 'install-log-clean'; ok = ($bad.Count -eq 0);
                                 why = $(if ($bad.Count -eq 0) { '' } else { "candidate-msi.log line $($bad[0].LineNumber): Missing folder property" }) }
+            if ($login -and (Test-Path "$in\previous.msi")) {
+              # The Start menu launch above ran first; a session it lost stays lost here.
+              $result.steps += TestSession 'login-kept' $login
+              StartFromMenu
+            }
             # XEN-417: uninstall must purge the whole install folder, including files the MSI did
             # not install. A stray file stands in for those. The app is left running, as above.
             $root = 'C:\Program Files\Xenia Talk'
@@ -263,9 +409,20 @@ jobs:
           'done' | Out-File -Encoding ascii "$out\done.txt"
           '@ | Out-File -Encoding utf8 "$env:SMOKE\in\guest.ps1"
 
+          # The network is on only for the login check: test account present and an upgrade to do.
+          $network = 'Disable'
+          if ($env:SMOKE_USER -and $env:SMOKE_PASSWORD -and (Test-Path "$env:SMOKE\in\previous.msi")) {
+            $network = 'Enable'
+            @{ server = 'https://portal.xeniacloud.eu'; user = $env:SMOKE_USER; password = $env:SMOKE_PASSWORD
+               break_session = ($env:BREAK_SESSION -eq 'true') } | ConvertTo-Json | Out-File -Encoding utf8 "$env:SMOKE\in\login.json"
+          } else {
+            Write-Host '::warning::Login check (XEN-395) SKIPPED: needs the test account secrets and an upgrade test.'
+            '| login-kept | SKIPPED (no test account or no upgrade test) | |' | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          }
+
           @"
           <Configuration>
-            <Networking>Disable</Networking>
+            <Networking>$network</Networking>
             <vGPU>Disable</vGPU>
             <MemoryInMB>3072</MemoryInMB>
             <MappedFolders>
@@ -284,12 +441,38 @@ jobs:
           if (Get-Process -Name WindowsSandbox -ErrorAction SilentlyContinue) { throw 'A Windows Sandbox is already running on this host.' }
           Start-Process "$env:SMOKE\smoke.wsb"
           $deadline = (Get-Date).AddMinutes(25)
-          while (-not (Test-Path "$env:SMOKE\out\done.txt") -and (Get-Date) -lt $deadline) { Start-Sleep 10 }
+          while (-not (Test-Path "$env:SMOKE\out\done.txt") -and (Get-Date) -lt $deadline) {
+            if (Test-Path "$env:SMOKE\out\login-read.txt") { Remove-Item "$env:SMOKE\in\login.json" -Force -ErrorAction SilentlyContinue }
+            Start-Sleep 2
+          }
+          Remove-Item "$env:SMOKE\in\login.json" -Force -ErrorAction SilentlyContinue
           Get-Process -Name WindowsSandbox, WindowsSandboxClient -ErrorAction SilentlyContinue | Stop-Process -Force
           if (-not (Test-Path "$env:SMOKE\out\done.txt")) { throw 'Sandbox test did not finish within 25 minutes.' }
 
-      - name: Upload evidence
+      # The sandbox writes the evidence, so check it holds no password before it leaves the Dell.
+      - name: Check the evidence for the test password
+        id: scan
         if: always()
+        env:
+          SMOKE_USER: ${{ secrets.XENIA_SMOKE_USER }}
+          SMOKE_PASSWORD: ${{ secrets.XENIA_SMOKE_APP_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:SMOKE_PASSWORD -or -not (Test-Path "$env:SMOKE\out")) { exit 0 }
+          $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($env:SMOKE_USER):$($env:SMOKE_PASSWORD)"))
+          $needles = @($env:SMOKE_PASSWORD, $basic)
+          $leaked = @()
+          foreach ($f in Get-ChildItem "$env:SMOKE\out" -Recurse -File -Force) {
+            $bytes = [IO.File]::ReadAllBytes($f.FullName)
+            $texts = @([Text.Encoding]::UTF8.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes))
+            foreach ($n in $needles) {
+              if ($texts[0].Contains($n) -or $texts[1].Contains($n)) { $leaked += $f.Name; Remove-Item $f.FullName -Force; break }
+            }
+          }
+          if ($leaked) { throw "Removed evidence that held the test password: $($leaked -join ', '). Revoke the app password." }
+
+      - name: Upload evidence
+        if: always() && steps.scan.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: windows-smoke-evidence
