@@ -89,6 +89,18 @@ jobs:
           Write-Host "Using WiX at $bin"
           $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding ascii -Append
 
+      # XEN-405: upstream's package script falls back to `bash` as the zx shell for the style
+      # override step. Hosted runners have bash on PATH; the Dell's runner service only has
+      # Git\cmd, so zx ends up with no quote function ("No quote function is defined") at the
+      # packaging step. Add Git's bash only when it is missing. No effect on hosted runners.
+      - name: Make Git bash available
+        shell: powershell
+        run: |
+          if (-not (Get-Command bash -ErrorAction SilentlyContinue) -and (Test-Path 'C:\Program Files\Git\bin\bash.exe')) {
+            'C:\Program Files\Git\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding ascii -Append
+            Write-Host 'Added C:\Program Files\Git\bin to PATH'
+          }
+
       - name: Package Windows (MSI + EXE)
         env:
           CHANNEL: stable
