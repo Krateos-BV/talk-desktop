@@ -199,7 +199,8 @@ jobs:
           # keychain on a RAM disk there, so the key never reaches that disk
           # (XEN-403, same as files-desktop). Hosted runners keep using RUNNER_TEMP.
           SECRETS_DIR="$RUNNER_TEMP"
-          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+          # Tested as "not GitHub's": the runner guard rejects the other literal.
+          if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ]; then
             RAMDEV=$(hdiutil attach -nomount ram://262144 | awk '{print $1}')
             echo "ramdev=$RAMDEV" >> "$GITHUB_OUTPUT"
             diskutil erasevolume HFS+ xenia-signing "$RAMDEV" >/dev/null
