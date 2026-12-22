@@ -91,7 +91,10 @@ jobs:
 
   build-macos:
     needs: verify-tag
-    runs-on: macos-latest
+    # Signs, so it runs on the Mac Mini runners when the repo variable
+    # XENIA_MACOS_SIGNING_RUNNER (JSON label list) is set (Talk half of XEN-328).
+    # Unset or empty means GitHub-hosted: deleting the variable is the rollback.
+    runs-on: ${{ vars.XENIA_MACOS_SIGNING_RUNNER != '' && fromJSON(vars.XENIA_MACOS_SIGNING_RUNNER) || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
 

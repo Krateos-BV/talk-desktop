@@ -128,13 +128,21 @@ jobs:
 
   build-macos:
     # Runs on the Mac Mini runners (XEN-325 / XEN-326; all macOS CI on the Minis,
-    # 12 Nov 2026) when the repo variable XENIA_MACOS_RUNNER is set (JSON label list,
-    # e.g. ["self-hosted","xenia-mac-mini"]). Unset or empty means GitHub-hosted, so
-    # deleting the variable is the rollback, no code change needed.
-    # Moved: push to main and pull requests from branches of this repo. Pull requests
-    # from forks stay hosted, and workflow_dispatch stays hosted because that run signs
-    # (Talk half of XEN-328, its own change).
-    runs-on: ${{ (vars.XENIA_MACOS_RUNNER != '' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && fromJSON(vars.XENIA_MACOS_RUNNER) || 'macos-latest' }}
+    # 12 Nov 2026). Two repo variables (JSON label lists) choose the runner:
+    #   - XENIA_MACOS_SIGNING_RUNNER: a manual (workflow_dispatch) run on main,
+    #     which signs (Talk half of XEN-328).
+    #   - XENIA_MACOS_RUNNER: push to main and pull requests from branches of this
+    #     repo, which build unsigned.
+    # A variable that is unset or empty means GitHub-hosted for its case, so
+    # deleting it is the rollback, no code change needed. Pull requests from forks
+    # and dispatches on other refs stay hosted. Each line of the expression names
+    # one variable, as the self-hosted runner guard requires.
+    runs-on: >-
+      ${{
+      (vars.XENIA_MACOS_SIGNING_RUNNER != '' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && fromJSON(vars.XENIA_MACOS_SIGNING_RUNNER))
+      || (vars.XENIA_MACOS_RUNNER != '' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.XENIA_MACOS_RUNNER))
+      || 'macos-latest'
+      }}
     steps:
       - uses: actions/checkout@v4
 

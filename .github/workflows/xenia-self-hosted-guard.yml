@@ -12,8 +12,10 @@ name: Self-hosted Runner Guard
 # second line: it stops a new workflow, or one arriving from an upstream sync
 # (upstream syncs bring workflows in enabled), from quietly asking for a
 # self-hosted runner. Only xenia-ci.yml may reference the macOS runner variable
-# and the Windows build runner variable (XEN-405), and only xenia-windows-smoke.yml
-# the Windows test runner variable (XEN-390). The Dell E7440 runs no pull request code.
+# and the Windows build runner variable (XEN-405), only xenia-ci.yml and
+# xenia-release.yml the macOS signing runner variable (XEN-328), and only
+# xenia-windows-smoke.yml the Windows test runner variable (XEN-390). The Dell
+# E7440 runs no pull request code.
 #
 # Cheap and independent: no SDK, no secrets, hosted Ubuntu runner.
 
@@ -55,12 +57,13 @@ jobs:
           var_name="XENIA""_MACOS_RUNNER"
           win_var="XENIA""_WINDOWS_TEST_RUNNER"
           winb_var="XENIA""_WINDOWS_BUILD_RUNNER"
-          pattern="($sh_label|$mm_label|$win_label|$var_name|$win_var|$winb_var)"
+          sign_var="XENIA""_MACOS_SIGNING_RUNNER"
+          pattern="($sh_label|$mm_label|$win_label|$var_name|$win_var|$winb_var|$sign_var)"
 
           # Which file may reference which runner variable ("file=variable").
           # Nothing may name the self-hosted labels literally; they live only in
           # the variables.
-          allowed_var_files=".github/workflows/xenia-ci.yml=$var_name .github/workflows/xenia-ci.yml=$winb_var .github/workflows/xenia-windows-smoke.yml=$win_var"
+          allowed_var_files=".github/workflows/xenia-ci.yml=$var_name .github/workflows/xenia-ci.yml=$winb_var .github/workflows/xenia-windows-smoke.yml=$win_var .github/workflows/xenia-ci.yml=$sign_var .github/workflows/xenia-release.yml=$sign_var"
 
           # Canary: prove the pattern matches before trusting a clean result.
           canary=$(mktemp -d)
@@ -71,14 +74,15 @@ jobs:
             printf 'runs-on: [%s]\n' "$win_label"
             printf 'runs-on: fromJSON(vars.%s)\n' "$win_var"
             printf 'runs-on: fromJSON(vars.%s)\n' "$winb_var"
+            printf 'runs-on: fromJSON(vars.%s)\n' "$sign_var"
           } > "$canary/sample.yml"
           found=$(grep -c -i -E "$pattern" "$canary/sample.yml" || true)
           rm -rf "$canary"
-          if [ "$found" != "6" ]; then
-            echo "::error::Self-test failed: matched '$found' of 6 synthetic lines. Fix the guard rather than ignoring this run."
+          if [ "$found" != "7" ]; then
+            echo "::error::Self-test failed: matched '$found' of 7 synthetic lines. Fix the guard rather than ignoring this run."
             exit 1
           fi
-          echo "Pattern self-test OK (6/6)."
+          echo "Pattern self-test OK (7/7)."
 
           set +e
           # This file is excluded (its own names say what it guards), and
@@ -114,7 +118,7 @@ jobs:
                 && ! printf '%s' "$text" | grep -q -i -E "($sh_label|$mm_label|$win_label)"; then
                 # No other runner variable may share the line.
                 clash=0
-                for other in $var_name $win_var $winb_var; do
+                for other in $var_name $win_var $winb_var $sign_var; do
                   [ "$other" = "$v" ] && continue
                   if printf '%s' "$text" | grep -q -i -F "$other"; then clash=1; fi
                 done
@@ -128,7 +132,7 @@ jobs:
           done < hits.txt
 
           if [ "$bad" -gt 0 ]; then
-            echo "::error::$bad self-hosted runner reference(s) outside the allow-list (XEN-325). Only xenia-ci.yml may use the macOS and Windows build runner variables and only xenia-windows-smoke.yml the Windows test one."
+            echo "::error::$bad self-hosted runner reference(s) outside the allow-list (XEN-325). Only xenia-ci.yml may use the macOS and Windows build runner variables, xenia-ci.yml and xenia-release.yml the macOS signing one, and xenia-windows-smoke.yml the Windows test one."
             exit 1
           fi
           echo "No self-hosted runner use outside the allow-list."
