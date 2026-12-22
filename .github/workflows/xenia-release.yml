@@ -91,6 +91,9 @@ jobs:
 
   build-macos:
     needs: verify-tag
+    # This job runs npm scripts on our own Macs: no write token.
+    permissions:
+      contents: read
     # Signs, so it runs on the Mac Mini runners when the repo variable
     # XENIA_MACOS_SIGNING_RUNNER (JSON label list) is set (Talk half of XEN-328).
     # Unset or empty means GitHub-hosted: deleting the variable is the rollback.
@@ -165,7 +168,19 @@ jobs:
             exit 0
           fi
 
-          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          # On a self-hosted VM the VM disk lives on an unencrypted host volume, and
+          # deleted blocks are not wiped. Keep the decoded certificate and the
+          # keychain on a RAM disk there, so the key never reaches that disk
+          # (XEN-403, same as files-desktop). Hosted runners keep using RUNNER_TEMP.
+          SECRETS_DIR="$RUNNER_TEMP"
+          if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
+            RAMDEV=$(hdiutil attach -nomount ram://262144 | awk '{print $1}')
+            echo "ramdev=$RAMDEV" >> "$GITHUB_OUTPUT"
+            diskutil erasevolume HFS+ xenia-signing "$RAMDEV" >/dev/null
+            SECRETS_DIR="/Volumes/xenia-signing"
+          fi
+          KEYCHAIN="$SECRETS_DIR/signing.keychain-db"
+          echo "keychain=$KEYCHAIN" >> "$GITHUB_OUTPUT"
           KEYCHAIN_PASSWORD="$(uuidgen)"
 
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
@@ -173,11 +188,11 @@ jobs:
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
 
-          echo "$APPLE_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" \
+          echo "$APPLE_CERT_P12" | base64 --decode > "$SECRETS_DIR/cert.p12"
+          security import "$SECRETS_DIR/cert.p12" -k "$KEYCHAIN" \
             -P "${APPLE_CERT_PASSWORD:-}" \
             -T /usr/bin/codesign -T /usr/bin/security
-          rm -f "$RUNNER_TEMP/cert.p12"
+          rm -f "$SECRETS_DIR/cert.p12"
 
           # Without this, codesign prompts for keychain access and hangs the job forever.
           security set-key-partition-list -S apple-tool:,apple:,codesign: \
@@ -234,6 +249,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KEYCHAIN: ${{ steps.signing.outputs.keychain }}
         run: .github/scripts/sign-notarize-dmg.sh
 
       - uses: actions/upload-artifact@v4
@@ -246,8 +262,14 @@ jobs:
       # (which signs and notarises) and `package:mac` (which builds the .dmg/.zip from
       # the signed bundle). `always()` so a failed build still cleans up.
       - name: Remove signing keychain
-        if: always() && steps.signing.outputs.signed == 'true'
-        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+        # Also after a failed import, so the RAM disk never stays attached.
+        if: always() && steps.signing.outputs.keychain != ''
+        env:
+          KEYCHAIN: ${{ steps.signing.outputs.keychain }}
+          RAMDEV: ${{ steps.signing.outputs.ramdev }}
+        run: |
+          security delete-keychain "$KEYCHAIN" || true
+          if [ -n "$RAMDEV" ]; then hdiutil detach -force "$RAMDEV" || true; fi
 
   build-linux:
     needs: verify-tag
