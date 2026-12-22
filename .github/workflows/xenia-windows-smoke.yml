@@ -296,6 +296,28 @@ jobs:
             StopTalk
           }
 
+          # Which windows the app has open, as paths only (no query or hash), for failure messages.
+          function Seen {
+            try {
+              $l = Invoke-RestMethod "http://127.0.0.1:$port/json/list" -TimeoutSec 5
+              $n = @(Get-Process -Name 'Xenia Talk' -ErrorAction SilentlyContinue).Count
+              return "processes $n; pages: " + (($l | Where-Object { $_.type -eq 'page' } | ForEach-Object { $_.url -replace '[?#].*$', '' }) -join ', ')
+            } catch { return "processes $(@(Get-Process -Name 'Xenia Talk' -ErrorAction SilentlyContinue).Count); debug port not answering" }
+          }
+
+          # Does the server accept the test account at all? Tells a bad secret from an app problem.
+          function AccountCheck($login) {
+            $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($login.user):$($login.password)"))
+            try {
+              $me = Invoke-RestMethod "$($login.server)/ocs/v2.php/cloud/user?format=json" -TimeoutSec 30 -UserAgent 'xenia-windows-smoke' -Headers @{ Authorization = "Basic $basic"; 'OCS-APIRequest' = 'true' }
+              $ok = [bool]$me.ocs.data.id
+              return @{ step = 'test-account'; ok = $ok; why = $(if ($ok) { '' } else { 'The server answered without a user' }) }
+            } catch {
+              $code = try { [int]$_.Exception.Response.StatusCode } catch { 0 }
+              return @{ step = 'test-account'; ok = $false; why = "The server did not accept the test account (HTTP $code, $($_.Exception.Status))" }
+            }
+          }
+
           function SignIn($login) {
             StartTalkDebug
             $page = WaitPage '/talk_desktop__window_authentication/' 90
@@ -315,7 +337,7 @@ jobs:
             StartTalkDebug
             $page = WaitPage '/talk_desktop__window_(talk|authentication)/' 120
             $why = ''
-            if (-not $page) { $why = 'Neither the Talk window nor the login window appeared' }
+            if (-not $page) { $why = "Neither the Talk window nor the login window appeared ($(Seen))"; Shot $step }
             elseif ($page.url -match 'window_authentication') { $why = 'The app shows the login window' }
             else {
               Start-Sleep 10
@@ -358,6 +380,7 @@ jobs:
               # The previous release may itself be broken (v26.10.31.0 is: XEN-386). Recorded, not gating.
               $r = LaunchAndCheck 'launch-previous'; $r.gating = $false; $result.steps += $r
               if ($login) {
+                $result.steps += AccountCheck $login
                 $result.steps += SignIn $login
                 # XEN-395 negative control: break_session signs out once the session is proven.
                 $result.steps += TestSession 'session-before-upgrade' $login -SignOut:$login.break_session
