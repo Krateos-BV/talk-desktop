@@ -128,13 +128,21 @@ jobs:
 
   build-macos:
     # Runs on the Mac Mini runners (XEN-325 / XEN-326; all macOS CI on the Minis,
-    # 12 Nov 2026) when the repo variable XENIA_MACOS_RUNNER is set (JSON label list,
-    # e.g. ["self-hosted","xenia-mac-mini"]). Unset or empty means GitHub-hosted, so
-    # deleting the variable is the rollback, no code change needed.
-    # Moved: push to main and pull requests from branches of this repo. Pull requests
-    # from forks stay hosted, and workflow_dispatch stays hosted because that run signs
-    # (Talk half of XEN-328, its own change).
-    runs-on: ${{ (vars.XENIA_MACOS_RUNNER != '' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))) && fromJSON(vars.XENIA_MACOS_RUNNER) || 'macos-latest' }}
+    # 12 Nov 2026). Two repo variables (JSON label lists) choose the runner:
+    #   - XENIA_MACOS_SIGNING_RUNNER: a manual (workflow_dispatch) run on main,
+    #     which signs (Talk half of XEN-328).
+    #   - XENIA_MACOS_RUNNER: push to main and pull requests from branches of this
+    #     repo, which build unsigned.
+    # A variable that is unset or empty means GitHub-hosted for its case, so
+    # deleting it is the rollback, no code change needed. Pull requests from forks
+    # and dispatches on other refs stay hosted. Each line of the expression names
+    # one variable, as the self-hosted runner guard requires.
+    runs-on: >-
+      ${{
+      (vars.XENIA_MACOS_SIGNING_RUNNER != '' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && fromJSON(vars.XENIA_MACOS_SIGNING_RUNNER))
+      || (vars.XENIA_MACOS_RUNNER != '' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(vars.XENIA_MACOS_RUNNER))
+      || 'macos-latest'
+      }}
     steps:
       - uses: actions/checkout@v4
 
@@ -186,15 +194,28 @@ jobs:
             exit 0
           fi
 
-          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          # On a self-hosted VM the VM disk lives on an unencrypted host volume, and
+          # deleted blocks are not wiped. Keep the decoded certificate and the
+          # keychain on a RAM disk there, so the key never reaches that disk
+          # (XEN-403, same as files-desktop). Hosted runners keep using RUNNER_TEMP.
+          SECRETS_DIR="$RUNNER_TEMP"
+          # Tested as "not GitHub's": the runner guard rejects the other literal.
+          if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ]; then
+            RAMDEV=$(hdiutil attach -nomount ram://262144 | awk '{print $1}')
+            echo "ramdev=$RAMDEV" >> "$GITHUB_OUTPUT"
+            diskutil erasevolume HFS+ xenia-signing "$RAMDEV" >/dev/null
+            SECRETS_DIR="/Volumes/xenia-signing"
+          fi
+          KEYCHAIN="$SECRETS_DIR/signing.keychain-db"
+          echo "keychain=$KEYCHAIN" >> "$GITHUB_OUTPUT"
           KEYCHAIN_PASSWORD="$(uuidgen)"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
-          echo "$APPLE_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" \
+          echo "$APPLE_CERT_P12" | base64 --decode > "$SECRETS_DIR/cert.p12"
+          security import "$SECRETS_DIR/cert.p12" -k "$KEYCHAIN" \
             -P "${APPLE_CERT_PASSWORD:-}" -T /usr/bin/codesign -T /usr/bin/security
-          rm -f "$RUNNER_TEMP/cert.p12"
+          rm -f "$SECRETS_DIR/cert.p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: \
             -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
           security list-keychain -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
@@ -243,6 +264,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          KEYCHAIN: ${{ steps.signing.outputs.keychain }}
         run: .github/scripts/sign-notarize-dmg.sh
 
       - uses: actions/upload-artifact@v4
@@ -267,8 +289,14 @@ jobs:
       # notarises), package:mac, and every artifact upload. always() so a failed
       # build still removes it.
       - name: Remove signing keychain
-        if: always() && steps.signing.outputs.signed == 'true'
-        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+        # Also after a failed import, so the RAM disk never stays attached.
+        if: always() && steps.signing.outputs.keychain != ''
+        env:
+          KEYCHAIN: ${{ steps.signing.outputs.keychain }}
+          RAMDEV: ${{ steps.signing.outputs.ramdev }}
+        run: |
+          security delete-keychain "$KEYCHAIN" || true
+          if [ -n "$RAMDEV" ]; then hdiutil detach -force "$RAMDEV" || true; fi
 
   build-linux:
     runs-on: ubuntu-latest
