@@ -55,13 +55,13 @@ SPDX-FileCopyrightText = "2017 Feandesign https://soundcloud.com/feandesign"
 SPDX-License-Identifier = "CC0-1.0"
 
 [[annotations]]
-path = ["img/talk-**.svg", "img/icons/**"]
+path = ["img/talk-**.svg", "img/icons/**", "img/squirrel-install-loading.gif"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 XeniaCloud"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
 [[annotations]]
-path = ["img/squirrel-install-loading.gif", "img/server-logo-plain.svg", "Nextcloud-Talk-light.png", "Nextcloud-Talk-dark.png"]
+path = ["img/server-logo-plain.svg", "Nextcloud-Talk-light.png", "Nextcloud-Talk-dark.png"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "Nextcloud GmbH <https://nextcloud.com/trademarks/>"
 SPDX-License-Identifier = "LicenseRef-NextcloudTrademarks"
