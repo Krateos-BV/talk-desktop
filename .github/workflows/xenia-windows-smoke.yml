@@ -144,6 +144,33 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/smoke/artifact
 
+      # XEN-538: what the candidate really is, read from the MSI itself. A CI build of main
+      # has no tag, and its artifact file name carries no version.
+      - name: Read the candidate MSI version
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = Get-ChildItem "$env:SMOKE\artifact" -Recurse -Filter *.msi | Select-Object -First 1
+          if (-not $msi) { throw 'No .msi in the downloaded artifact.' }
+          $version = ''
+          try {
+            function Call($o, $name, $kind, $a) { $o.GetType().InvokeMember($name, $kind, $null, $o, $a) }
+            $installer = New-Object -ComObject WindowsInstaller.Installer
+            $db = Call $installer 'OpenDatabase' 'InvokeMethod' @($msi.FullName, 0)
+            $view = Call $db 'OpenView' 'InvokeMethod' @("SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = 'ProductVersion'")
+            Call $view 'Execute' 'InvokeMethod' $null | Out-Null
+            $record = Call $view 'Fetch' 'InvokeMethod' $null
+            $version = "$(Call $record 'StringData' 'GetProperty' @(1))"
+            Call $view 'Close' 'InvokeMethod' $null | Out-Null
+          } catch { Write-Host "Reading ProductVersion failed: $_" }
+          # Release the database, or msiexec may find the file still open.
+          $record = $view = $db = $installer = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+          if ($version -cnotmatch '\A[0-9]+(\.[0-9]+){1,3}\z') {
+            Write-Host '::warning::Could not read the candidate MSI ProductVersion; the newer-previous-release check is skipped.'
+            exit 0
+          }
+          Write-Host "Candidate version: $version"
+          "CANDIDATE_VERSION=$version" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
       - name: Pick the candidate MSI and the previous release MSI
         run: |
           $ErrorActionPreference = 'Stop'
@@ -177,6 +204,12 @@ jobs:
           }
           Write-Host "Candidate tag: $(if ($env:CANDIDATE_TAG) { $env:CANDIDATE_TAG } else { '(none, CI build of main)' }); previous tag: $($rel.tag_name)"
           if ($env:CANDIDATE_TAG -and $rel.tag_name -eq $env:CANDIDATE_TAG) { throw "Previous release equals the candidate ($($rel.tag_name)): that would test a reinstall, not an upgrade." }
+          # XEN-538: an MSI refuses to install over a newer version (msiexec 1603), which reads
+          # like a product defect. Happens when an old build is re-tested against today's release.
+          $pv = TagVersion $rel.tag_name
+          if ($env:CANDIDATE_VERSION -and $pv -and $pv -gt [version]$env:CANDIDATE_VERSION) {
+            throw "Previous release $($rel.tag_name) is newer than the candidate $($env:CANDIDATE_VERSION): dispatch with previous_tag=<a release older than the candidate>, or previous_tag=none to skip the upgrade test."
+          }
           $asset = $rel.assets | Where-Object name -like '*windows-x64.msi' | Select-Object -First 1
           if (-not $asset) { Write-Host "::warning::Release $($rel.tag_name) has no Windows MSI; upgrade test skipped."; exit 0 }
           $h.Accept = 'application/octet-stream'

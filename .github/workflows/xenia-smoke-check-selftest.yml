@@ -7,6 +7,8 @@ name: Smoke source-run check self-test
 # only push builds of main (Xenia CI) or of a real v* tag (Xenia Release) from this
 # repository, and refuses case variants, the wrong workflow file, a branch posing as
 # a tag, and a run_id with a trailing newline. Hosted Ubuntu, no secrets.
+# XEN-538: also that a previous release newer than the candidate is refused, and, on
+# hosted Windows, that the step reading the MSI ProductVersion works on a real MSI.
 
 on:
   pull_request:
@@ -33,3 +35,41 @@ jobs:
           persist-credentials: false
       - name: Run the source-run check tests
         run: .github/scripts/test-verify-source-run.sh
+
+  msi-version:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Extract the version step and fetch the latest release MSI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet pyyaml==6.0.2
+          python - <<'PY'
+          import yaml
+          wf = yaml.safe_load(open('.github/workflows/xenia-windows-smoke.yml', encoding='utf-8'))
+          steps = [s for j in wf['jobs'].values() for s in j['steps']
+                   if s.get('name', '') == 'Read the candidate MSI version']
+          assert len(steps) == 1, 'step not found'
+          open('version-step.ps1', 'w', encoding='utf-8').write(steps[0]['run'])
+          PY
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*windows-x64.msi' --dir smoke/artifact
+          echo "EXPECTED=${tag#v}" >> "$GITHUB_ENV"
+      # Windows PowerShell, as on the Dell.
+      - name: The step reads the MSI's ProductVersion
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:SMOKE = Join-Path $PWD 'smoke'
+          $env:GITHUB_ENV = Join-Path $PWD 'genv.txt'
+          New-Item -ItemType File -Force $env:GITHUB_ENV | Out-Null
+          & .\version-step.ps1
+          $got = Get-Content $env:GITHUB_ENV | Where-Object { $_ -match 'CANDIDATE_VERSION=' }
+          Write-Host "Expected $env:EXPECTED, got '$got'"
+          if ("$got" -notmatch "CANDIDATE_VERSION=$([regex]::Escape($env:EXPECTED))$") { throw 'Wrong or missing ProductVersion.' }
