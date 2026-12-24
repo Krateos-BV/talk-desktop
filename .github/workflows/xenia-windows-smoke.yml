@@ -436,7 +436,13 @@ jobs:
           $network = 'Disable'
           if ($env:SMOKE_USER -and $env:SMOKE_PASSWORD -and (Test-Path "$env:SMOKE\in\previous.msi")) {
             $network = 'Enable'
-            @{ server = 'https://portal.xeniacloud.eu'; user = $env:SMOKE_USER; password = $env:SMOKE_PASSWORD
+            # A secret pasted with a newline, space or byte order mark gets HTTP 401.
+            $user = "$env:SMOKE_USER".Trim().Trim([char]0xFEFF).Trim()
+            $password = "$env:SMOKE_PASSWORD".Trim().Trim([char]0xFEFF).Trim()
+            # Shape only, never the values: tells a wrongly stored secret from a revoked one.
+            $shaped = $password -cmatch '\A(([A-Za-z0-9]{5}-){4}[A-Za-z0-9]{5}|[A-Za-z0-9]{72})\z'
+            Write-Host "Test account secrets: user trimmed=$($user -cne $env:SMOKE_USER); password trimmed=$($password -cne $env:SMOKE_PASSWORD); password has the app password format=$shaped"
+            @{ server = 'https://portal.xeniacloud.eu'; user = $user; password = $password
                break_session = ($env:BREAK_SESSION -eq 'true') } | ConvertTo-Json | Out-File -Encoding utf8 "$env:SMOKE\in\login.json"
           } else {
             Write-Host '::warning::Login check (XEN-395) SKIPPED: needs the test account secrets and an upgrade test.'
@@ -483,7 +489,11 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if (-not $env:SMOKE_PASSWORD -or -not (Test-Path "$env:SMOKE\out")) { exit 0 }
           $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($env:SMOKE_USER):$($env:SMOKE_PASSWORD)"))
-          $needles = @($env:SMOKE_PASSWORD, $basic)
+          # The sandbox gets the trimmed values, so look for those too.
+          $user = "$env:SMOKE_USER".Trim().Trim([char]0xFEFF).Trim()
+          $password = "$env:SMOKE_PASSWORD".Trim().Trim([char]0xFEFF).Trim()
+          $needles = @($env:SMOKE_PASSWORD, $basic, $password,
+            [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($user):$($password)")))
           $leaked = @()
           foreach ($f in Get-ChildItem "$env:SMOKE\out" -Recurse -File -Force) {
             $bytes = [IO.File]::ReadAllBytes($f.FullName)
