@@ -560,6 +560,9 @@ module.exports = {
 					// An acceptable workaround - allow read-only access to the desktop folder to cover Ubuntu as a popular distribution
 					'--filesystem=xdg-desktop:ro',
 
+					// Default download location
+					'--filesystem=xdg-download',
+
 					// Status icon (System tray)
 					// Electron uses Chromium API: https://github.com/electron/electron/blob/v41.2.0/shell/browser/ui/tray_icon_linux.cc#L8
 					// Chromium source: https://source.chromium.org/chromium/chromium/src/+/refs/tags/146.0.7680.166:chrome/browser/ui/views/status_icons/status_icon_linux_dbus.cc;l=60
@@ -687,7 +690,7 @@ module.exports = {
 						{
 							name: 'talk_desktop__window_help',
 							html: './src/help/renderer/help.html',
-							js: './src/help/renderer/help.app.js',
+							js: './src/help/renderer/help.main.ts',
 							preload: {
 								js: './src/preload.js',
 							},

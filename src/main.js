@@ -8,9 +8,9 @@ const { default: mri } = require('mri')
 const { spawn } = require('node:child_process')
 const path = require('node:path')
 const { setupMenu } = require('./app/app.menu.js')
-const { loadAppConfig, getAppConfig, setAppConfig } = require('./app/AppConfig.ts')
+const { loadAppConfig, getAppConfig, setAppConfig, getAppConfigFilePath } = require('./app/AppConfig.ts')
 const { appData } = require('./app/AppData.js')
-const { registerAppProtocolHandler } = require('./app/appProtocol.ts')
+const { getUserAgent, registerAppProtocolHandler } = require('./app/appProtocol.ts')
 const { verifyCertificate, promptCertificateTrust } = require('./app/certificate.service.ts')
 const { cli } = require('./app/cli.ts')
 const { openChromeWebRtcInternals } = require('./app/dev.utils.ts')
@@ -24,8 +24,9 @@ const { buildTitle, onReadyToShow } = require('./app/utils.ts')
 const { enableWebRequestInterceptor, disableWebRequestInterceptor } = require('./app/webRequestInterceptor.js')
 const { createAuthenticationWindow } = require('./authentication/authentication.window.ts')
 const { createCallboxWindow } = require('./callbox/callbox.window.ts')
-const { createHelpWindow } = require('./help/help.window.js')
+const { createHelpWindow } = require('./help/help.window.ts')
 const { installVueDevtools } = require('./install-vue-devtools.js')
+const { enableWindowsCaptureBorder } = require('./screensharing/screensharing.config.ts')
 const { BUILD_CONFIG } = require('./shared/build.config.ts')
 const { createTalkWindow } = require('./talk/talk.window.js')
 const { createUpgradeWindow } = require('./upgrade/upgrade.window.ts')
@@ -53,6 +54,10 @@ if (isWindows && process.env.NODE_ENV === 'production') {
 	}
 }
 
+enableWindowsCaptureBorder()
+
+app.userAgentFallback = getUserAgent()
+
 /**
  * Handle creating/removing shortcuts on Windows when installing/uninstalling
  */
@@ -66,6 +71,12 @@ if (require('electron-squirrel-startup')) {
 if (!app.requestSingleInstanceLock()) {
 	console.log('Another instance of the app is already running')
 	app.quit()
+}
+
+// Workaround for https://github.com/electron/electron/issues/52821
+// Requires also removing Electron's "Toggle Full Screen"
+if (isMac) {
+	systemPreferences.removeUserDefault('NSFullScreenMenuItemEverywhere')
 }
 
 ipcMain.on('app:quit', () => app.quit())
@@ -82,6 +93,7 @@ ipcMain.handle('app:setBadgeCount', async (event, count) => app.setBadgeCount(co
 ipcMain.on('app:relaunch', () => relaunchApp())
 ipcMain.handle('app:config:get', (event, key) => getAppConfig(key))
 ipcMain.handle('app:config:set', (event, key, value) => setAppConfig(key, value))
+ipcMain.on('app:config:showInFolder', () => shell.showItemInFolder(getAppConfigFilePath()))
 ipcMain.on('app:grantUserGesturedPermission', (event, id) => {
 	return event.sender.executeJavaScript(`document.getElementById('${id}')?.click()`, true)
 })
