@@ -215,7 +215,10 @@ jobs:
           # and upstream workflows do not land enabled here (files-desktop's sync has
           # always done this; XEN-387). Our own workflows are restored exactly as main
           # has them, and files upstream added there are removed.
-          git checkout --no-overlay HEAD -- .github/workflows/
+          # Drop the index entries first: `git checkout` refuses an unmerged path, such as
+          # a workflow this fork deleted and upstream changed (v2.3.7, release-relay.yml).
+          git rm -rfq --ignore-unmatch -- .github/workflows/
+          git checkout HEAD -- .github/workflows/
 
           # Rule-based conflict resolver (XEN-496). Runs before `git add -A`, which
           # would otherwise stage every conflicted file, markers and all, as resolved.
