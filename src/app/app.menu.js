@@ -5,7 +5,7 @@
 
 const { app, shell, Menu } = require('electron')
 const packageJson = require('../../package.json')
-const { createHelpWindow } = require('../help/help.window.js')
+const { createHelpWindow } = require('../help/help.window.ts')
 const { BUILD_CONFIG } = require('../shared/build.config.ts')
 const { isMac } = require('./system.utils.ts')
 const { increaseZoom, decreaseZoom, setZoom } = require('./zoom.service.ts')
@@ -77,7 +77,10 @@ function setupMenu() {
 			{ label: 'Zoom In', accelerator: 'CommandOrControl+=', click: (event, browserWindow) => increaseZoom(browserWindow) },
 			{ label: 'Zoom Out', accelerator: 'CommandOrControl+-', click: (event, browserWindow) => decreaseZoom(browserWindow) },
 			{ type: 'separator' },
-			{ role: 'togglefullscreen' },
+			// Workaround for https://github.com/electron/electron/issues/52821
+			// Electron's "Toggle Full Screen" is removed to have automatically added native "Enter Full Screen"
+			// Requires also removing NSFullScreenMenuItemEverywhere
+			...!isMac ? [{ role: 'togglefullscreen' }] : [],
 		],
 	}
 
